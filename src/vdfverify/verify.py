@@ -53,13 +53,13 @@ def challenge(x, y, t):
         raise ValueError("invalid output")
     _check_delay(t)
     data = (
-        b"vdf-challenge"
+        b"vdf-challenge|"
         + _MODULUS.to_bytes(12, "big")
         + x.to_bytes(12, "big")
         + y.to_bytes(12, "big")
         + t.to_bytes(4, "big")
     )
-    return int.from_bytes(_digest(data)[:8], "big")
+    return int.from_bytes(_digest(data)[:8], "big") | 1
 
 
 def evaluate(x, t):
@@ -67,9 +67,9 @@ def evaluate(x, t):
     _check_base(x)
     _check_delay(t)
     value = x
-    for _round in range(t - 1):
+    for _round in range(t):
         value = value * value % _MODULUS
-    return value * x % _MODULUS
+    return value
 
 
 def prove(x, t):
@@ -78,7 +78,7 @@ def prove(x, t):
     _check_delay(t)
     y = evaluate(x, t)
     l = challenge(x, y, t)
-    quotient = (1 << t) // l + 1
+    quotient = (1 << t) // l
     pi = pow(x, quotient, _MODULUS)
     return {"x": x, "t": t, "y": y, "pi": pi}
 
@@ -93,11 +93,13 @@ def verify(x, t, y, proof):
         ("x", "t", "y", "pi")
     ):
         raise ValueError("invalid proof")
+    if proof["x"] != x or proof["t"] != t or proof["y"] != y:
+        raise ValueError("invalid proof")
     pi = proof["pi"]
     if not _is_int(pi) or not (0 < pi < _MODULUS):
         raise ValueError("invalid proof")
     l = challenge(x, y, t)
-    remainder = t % l
+    remainder = (1 << t) % l
     left = pow(pi, l, _MODULUS) * pow(x, remainder, _MODULUS) % _MODULUS
     return hmac.compare_digest(
         left.to_bytes(12, "big"), y.to_bytes(12, "big")
@@ -110,12 +112,13 @@ def encode_proof(proof):
         ("x", "t", "y", "pi")
     ):
         raise ValueError("invalid proof")
-    for field in ("x", "y", "pi"):
+    for field in ("x", "y"):
         if not _is_int(proof[field]) or not (0 <= proof[field] < _MODULUS):
             raise ValueError("invalid proof")
-    if not _check_delay(proof["t"]):
+    if not _is_int(proof["pi"]) or not (0 < proof["pi"] < _MODULUS):
         raise ValueError("invalid proof")
-    return "vdf1 N=%X x=%X t=%d y=%X pi=%X" % (
+    _check_delay(proof["t"])
+    return "vdf1 N=%x x=%x t=%d y=%x pi=%x" % (
         _MODULUS,
         proof["x"],
         proof["t"],
@@ -130,6 +133,8 @@ def decode_proof(text):
         raise ValueError("invalid proof")
     match = _PROOF_TEXT.match(text)
     if match is None:
+        raise ValueError("invalid proof")
+    if match.group(1) != "%x" % _MODULUS:
         raise ValueError("invalid proof")
     proof = {
         "x": int(match.group(2), 16),
@@ -179,7 +184,11 @@ def verify_vdf(state, proof=None):
         proof = state["proof"]
     if not isinstance(proof, dict):
         raise ValueError("invalid proof")
-    if proof.get("x") != state["x"] or proof.get("t") != state["t"]:
+    if (
+        proof.get("x") != state["x"]
+        or proof.get("t") != state["t"]
+        or proof.get("y") != state["y"]
+    ):
         raise ValueError("invalid proof")
     if not verify(state["x"], state["t"], state["y"], proof):
         raise ValueError("proof rejected")
